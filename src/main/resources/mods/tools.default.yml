@@ -1,6 +1,6 @@
 #
 #  Tools example configuration
-#  Last updated on ${project.version}-b${BUILD_NUMBER}
+#  Last updated on ${project.version}
 #
 # Any file named tools.*.yml in the mod folder will be loaded as a tools config
 # For every tool type there is a separate section.

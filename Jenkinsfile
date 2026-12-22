@@ -26,6 +26,10 @@ pipeline {
 		}
 
         stage('Deploy to Nexus') {
+            when {
+                tag pattern: 'v[0-9]+[.][0-9]+[.][0-9]+', comparator: 'REGEXP'
+                expression { fileExists("target/mcMMO${env.TAG_NAME.substring(1)}.jar") }
+            }
             steps {
                 configFileProvider([configFile(fileId: 'maven-settings-nexus', variable: 'MAVEN_SETTINGS')]) {
                     sh 'mvn -s "$MAVEN_SETTINGS" -V -B deploy -DskipTests'
@@ -37,7 +41,7 @@ pipeline {
 
 	post {
 		success {
-			archiveArtifacts artifacts: 'target/mcMMO.jar', fingerprint: true
+			archiveArtifacts artifacts: 'target/mcMMO*.jar', fingerprint: true
 		}
 	}
 }

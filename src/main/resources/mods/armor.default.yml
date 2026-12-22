@@ -1,6 +1,6 @@
 #
 #  Armor example configuration
-#  Last updated on ${project.version}-b${BUILD_NUMBER}
+#  Last updated on ${project.version}
 #
 # Any file named armor.*.yml in the mod folder will be loaded as a armor config
 # For every armor type there is a separate section.

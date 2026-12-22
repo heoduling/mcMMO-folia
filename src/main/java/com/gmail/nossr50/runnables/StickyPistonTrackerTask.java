@@ -6,19 +6,22 @@ import com.gmail.nossr50.mcMMO;
 import com.gmail.nossr50.util.BlockUtils;
 import com.gmail.nossr50.util.CancellableRunnable;
 import com.gmail.nossr50.util.blockmeta.PendingBlockChanges;
+import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.function.BooleanSupplier;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.PistonMoveReaction;
 import org.bukkit.event.block.BlockPistonEvent;
+import org.jetbrains.annotations.Nullable;
 
 public class StickyPistonTrackerTask extends CancellableRunnable {
+    private static final int LINEAR_SEARCH_LIMIT = 12;
+
     private final BlockFace direction;
     private final Block block;
     private final Block movedBlock;
@@ -42,15 +45,18 @@ public class StickyPistonTrackerTask extends CancellableRunnable {
 
         final var scheduler = plugin.getFoliaLib().getScheduler();
         final var tracker = mcMMO.getUserBlockTracker();
-        final Map<Block, MovedBlock> incoming = new HashMap<>();
-        final Set<Block> affected = new LinkedHashSet<>();
+        final int count = sources.size();
+        final List<Move> affected = new ArrayList<>(2 * Math.min(LINEAR_SEARCH_LIMIT, count));
+        // Include broken blocks and arbitrary plugin lists. Bound the linear scan to small events.
+        final Map<Block, Move> index = count > LINEAR_SEARCH_LIMIT ? new HashMap<>() : null;
         for (final Block source : sources) {
             if (!BlockUtils.isWithinWorldBounds(source) || !scheduler.isOwnedByCurrentRegion(source)
                     || !isChunkLoaded(source)) {
                 continue;
             }
 
-            affected.add(source);
+            // A source can also receive an earlier block. Keep that incoming snapshot even for BREAK.
+            getOrAddMove(affected, index, source);
             if (source.getPistonMoveReaction() == PistonMoveReaction.BREAK) {
                 continue;
             }
@@ -58,8 +64,9 @@ public class StickyPistonTrackerTask extends CancellableRunnable {
             // For a retract that moves blocks, the event already gives the movement direction.
             final Block destination = source.getRelative(event.getDirection());
             if (BlockUtils.isWithinWorldBounds(destination)) {
-                incoming.put(destination, new MovedBlock(source.getType(), tracker.isIneligible(source)));
-                affected.add(destination);
+                final Move target = getOrAddMove(affected, index, destination);
+                target.incomingType = source.getType();
+                target.placed = tracker.isIneligible(source);
             }
         }
 
@@ -68,22 +75,22 @@ public class StickyPistonTrackerTask extends CancellableRunnable {
         }
 
         final PendingBlockChanges changes = plugin.getPendingBlockChanges();
-        final Map<Block, PendingBlockChanges.Ticket> tickets = new HashMap<>();
-        for (Block block : affected) {
-            tickets.put(block, changes.watch(block, () -> !event.isCancelled()));
+        final BooleanSupplier succeeds = () -> !event.isCancelled();
+        for (Move move : affected) {
+            move.ticket = changes.watch(move.block, succeeds);
         }
         // The core places moving-piston placeholders first and resolves them in its block entity ticks.
         try {
             scheduler.runAtLocationLater(piston.getLocation(), task -> {
                 if (event.isCancelled() || plugin.getServer().getWorld(world.getUID()) != world
                         || !isChunkLoaded(piston)) {
-                    tickets.values().forEach(ticket -> changes.finish(ticket, false));
+                    cancelMovement(changes, affected);
                     return;
                 }
 
-                for (final Block block : affected) {
-                    final MovedBlock moved = incoming.get(block);
-                    final PendingBlockChanges.Ticket ticket = tickets.get(block);
+                for (final Move moved : affected) {
+                    final Block block = moved.block;
+                    final PendingBlockChanges.Ticket ticket = moved.ticket;
                     if (scheduler.isOwnedByCurrentRegion(block)) {
                         applyMovement(changes, ticket, block, moved);
                     } else if (isChunkLoaded(block)) {
@@ -105,13 +112,19 @@ public class StickyPistonTrackerTask extends CancellableRunnable {
                 }
             }, 3);
         } catch (RuntimeException ex) {
-            tickets.values().forEach(ticket -> changes.finish(ticket, false));
+            cancelMovement(changes, affected);
             throw ex;
         }
     }
 
+    private static void cancelMovement(PendingBlockChanges changes, List<Move> affected) {
+        for (Move move : affected) {
+            changes.finish(move.ticket, false);
+        }
+    }
+
     private static void applyMovement(PendingBlockChanges changes, PendingBlockChanges.Ticket ticket,
-            Block block, MovedBlock moved) {
+            Block block, Move moved) {
         final boolean loaded = isChunkLoaded(block);
         try {
             if (loaded) {
@@ -125,15 +138,15 @@ public class StickyPistonTrackerTask extends CancellableRunnable {
         }
     }
 
-    private static void applyMovement(final Block block, final MovedBlock moved) {
+    private static void applyMovement(final Block block, final Move moved) {
         if (!isChunkLoaded(block)) {
             return;
         }
 
         final Material material = block.getType();
         final var tracker = mcMMO.getUserBlockTracker();
-        if (moved != null && material == moved.type()) {
-            if (moved.placed()) {
+        if (moved.incomingType != null && material == moved.incomingType) {
+            if (moved.placed) {
                 BlockUtils.setUnnaturalBlock(block);
             } else if (tracker.isIneligible(block)) {
                 tracker.setEligible(block);
@@ -147,7 +160,39 @@ public class StickyPistonTrackerTask extends CancellableRunnable {
         return block.getWorld().isChunkLoaded(block.getX() >> 4, block.getZ() >> 4);
     }
 
-    private record MovedBlock(Material type, boolean placed) { }
+    private static Move getOrAddMove(List<Move> moves, @Nullable Map<Block, Move> index, Block block) {
+        if (index != null) {
+            final Move found = index.get(block);
+            if (found != null) {
+                return found;
+            }
+        } else {
+            for (int i = 0; i < moves.size(); i++) {
+                final Move found = moves.get(i);
+                if (block.equals(found.block)) {
+                    return found;
+                }
+            }
+        }
+        final Move added = new Move(block);
+        moves.add(added);
+        if (index != null) {
+            index.put(block, added);
+        }
+        return added;
+    }
+
+    // Written only during the initial event, then read by the owning region's callback.
+    private static final class Move {
+        private final Block block;
+        private @Nullable Material incomingType;
+        private boolean placed;
+        private PendingBlockChanges.Ticket ticket;
+
+        private Move(Block block) {
+            this.block = block;
+        }
+    }
 
     @Override
     public void run() {

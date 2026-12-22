@@ -3,6 +3,7 @@ package com.gmail.nossr50.runnables.skills;
 import static com.gmail.nossr50.skills.alchemy.AlchemyPotionBrewer.isValidBrew;
 
 import com.gmail.nossr50.datatypes.player.McMMOPlayer;
+import com.gmail.nossr50.mcMMO;
 import com.gmail.nossr50.skills.alchemy.Alchemy;
 import com.gmail.nossr50.util.CancellableRunnable;
 import com.gmail.nossr50.util.ContainerMetadataUtils;
@@ -32,6 +33,9 @@ public class AlchemyBrewCheckTask extends CancellableRunnable {
 
     @Override
     public void run() {
+        if (mcMMO.isServerShutdownExecuted()) {
+            return;
+        }
         OfflinePlayer offlinePlayer = ContainerMetadataUtils.getContainerOwner(brewingStand);
         int ingredientLevel = 1;
         if (offlinePlayer != null && offlinePlayer.isOnline()) {
@@ -46,16 +50,18 @@ public class AlchemyBrewCheckTask extends CancellableRunnable {
         boolean validBrew =
                 brewingStand.getFuelLevel() > 0 && isValidBrew(ingredientLevel, newInventory);
 
-        if (Alchemy.brewingStandMap.containsKey(location)) {
+        final AlchemyBrewTask active = Alchemy.brewingStandMap.get(location);
+        if (active != null) {
             if (oldInventory[Alchemy.INGREDIENT_SLOT] == null
                     || newInventory[Alchemy.INGREDIENT_SLOT] == null
                     || !oldInventory[Alchemy.INGREDIENT_SLOT].isSimilar(
                     newInventory[Alchemy.INGREDIENT_SLOT])
                     || !validBrew) {
-                Alchemy.brewingStandMap.get(location).cancelBrew();
+                active.cancelBrew();
             }
         } else if (validBrew) {
-            Alchemy.brewingStandMap.put(location, new AlchemyBrewTask(brewingStand));
+            // The constructor registers the timer once it has been scheduled successfully.
+            new AlchemyBrewTask(brewingStand);
         }
     }
 }

@@ -13,6 +13,8 @@ import com.gmail.nossr50.util.ContainerMetadataUtils;
 import com.gmail.nossr50.util.Misc;
 import com.gmail.nossr50.util.Permissions;
 import com.gmail.nossr50.util.player.UserManager;
+import com.tcoded.folialib.wrapper.task.WrappedTask;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.block.BlockState;
@@ -26,6 +28,7 @@ public class AlchemyBrewTask extends CancellableRunnable {
 
     private final BlockState brewingStand;
     private final OfflinePlayer offlinePlayer;
+    private volatile WrappedTask timer;
     private McMMOPlayer mmoPlayer;
     private double brewSpeed;
     private double brewTimer;
@@ -68,10 +71,6 @@ public class AlchemyBrewTask extends CancellableRunnable {
             }
         }
 
-        if (Alchemy.brewingStandMap.containsKey(brewingStand.getLocation())) {
-            Alchemy.brewingStandMap.get(brewingStand.getLocation()).cancel();
-        }
-
         fuel = ((BrewingStand) brewingStand).getFuelLevel();
 
         if (((BrewingStand) brewingStand).getBrewingTime()
@@ -80,16 +79,39 @@ public class AlchemyBrewTask extends CancellableRunnable {
             fuel--;
         }
 
-        Alchemy.brewingStandMap.put(brewingStand.getLocation(), this);
-        mcMMO.p.getFoliaLib().getScheduler()
-                .runAtLocationTimer(brewingStand.getLocation(), this, 1, 1);
+        final Location location = brewingStand.getLocation();
+        // Registration and setServerShutdown share a monitor. Stand reads and events stay outside it.
+        synchronized (mcMMO.class) {
+            if (mcMMO.isServerShutdownExecuted()) {
+                return;
+            }
+            timer = mcMMO.p.getFoliaLib().getScheduler().runAtLocationTimer(location, this::run, 1L, 1L);
+            final AlchemyBrewTask previous = Alchemy.brewingStandMap.put(location, this);
+            if (previous != null) {
+                previous.cancel();
+            }
+        }
+    }
+
+    @Override
+    public void cancel() {
+        super.cancel();
+        // FoliaLib's global cancellation does not cover location timers.
+        final WrappedTask scheduled = timer;
+        timer = null;
+        if (scheduled != null) {
+            scheduled.cancel();
+        }
     }
 
     @Override
     public void run() {
+        if (timer == null || mcMMO.isServerShutdownExecuted()) {
+            return;
+        }
         // Check if preconditions for brewing are not met
         if (shouldCancelBrewing()) {
-            Alchemy.brewingStandMap.remove(brewingStand.getLocation());
+            Alchemy.brewingStandMap.remove(brewingStand.getLocation(), this);
             this.cancel();
             return;
         }
@@ -169,20 +191,20 @@ public class AlchemyBrewTask extends CancellableRunnable {
             }
         }
 
-        Alchemy.brewingStandMap.remove(brewingStand.getLocation());
+        Alchemy.brewingStandMap.remove(brewingStand.getLocation(), this);
     }
 
     public void finishImmediately() {
         this.cancel();
 
         AlchemyPotionBrewer.finishBrewing(brewingStand, mmoPlayer);
-        Alchemy.brewingStandMap.remove(brewingStand.getLocation());
+        Alchemy.brewingStandMap.remove(brewingStand.getLocation(), this);
     }
 
     public void cancelBrew() {
         this.cancel();
 
         ((BrewingStand) brewingStand).setBrewingTime(-1);
-        Alchemy.brewingStandMap.remove(brewingStand.getLocation());
+        Alchemy.brewingStandMap.remove(brewingStand.getLocation(), this);
     }
 }

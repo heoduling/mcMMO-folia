@@ -6,9 +6,8 @@
 	</formats>
 	<files>
 		<file>
-			<source>${project.build.directory}/${artifactId}.jar</source>
+			<source>${project.build.directory}/${project.build.finalName}.jar</source>
 			<outputDirectory>/</outputDirectory>
-			<destName>mcMMO.jar</destName>
 		</file>
 	</files>
 </assembly>

@@ -26,6 +26,7 @@ import org.bukkit.Material;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.BlockState;
+import org.bukkit.block.PistonMoveReaction;
 import org.bukkit.event.block.BlockExplodeEvent;
 import org.bukkit.event.block.BlockMultiPlaceEvent;
 import org.bukkit.event.block.BlockPistonExtendEvent;
@@ -134,6 +135,49 @@ class BlockListenerTrackingTest extends MMOTestEnvironment {
         runChecks();
 
         assertEquals(Set.of(emptyDestination), placed);
+    }
+
+    @Test
+    void pistonKeepsIncomingMarkerWhenLastBlockBreaksAfterTwelveMovedBlocks() {
+        when(experienceConfigInstance.isPistonCheatingPrevented()).thenReturn(true);
+        final Block piston = blockAt(0, 64, Material.PISTON);
+        final List<Block> sources = new ArrayList<>();
+        for (int x = 1; x <= 12; x++) {
+            sources.add(blockAt(x, 64, Material.STONE));
+        }
+        final Block torch = blockAt(13, 64, Material.TORCH);
+        sources.add(torch);
+        when(torch.getPistonMoveReaction()).thenReturn(PistonMoveReaction.BREAK);
+        for (int i = 0; i < 12; i++) {
+            when(sources.get(i).getRelative(BlockFace.EAST)).thenReturn(sources.get(i + 1));
+        }
+        placed.addAll(List.of(sources.get(0), sources.get(11)));
+
+        listener.onBlockPistonExtend(new BlockPistonExtendEvent(piston, sources, BlockFace.EAST));
+        when(sources.get(0).getType()).thenReturn(Material.PISTON_HEAD);
+        when(torch.getType()).thenReturn(Material.STONE);
+        runChecks();
+
+        assertEquals(Set.of(sources.get(1), torch), placed);
+    }
+
+    @Test
+    void pistonCancellationAfterSnapshotPreservesBothMarkers() {
+        when(experienceConfigInstance.isPistonCheatingPrevented()).thenReturn(true);
+        final Block piston = blockAt(0, 64, Material.PISTON);
+        final Block source = blockAt(1, 64, Material.STONE);
+        final Block destination = blockAt(2, 64, Material.AIR);
+        when(source.getRelative(BlockFace.EAST)).thenReturn(destination);
+        placed.add(source);
+        final var event = new BlockPistonExtendEvent(piston, List.of(source), BlockFace.EAST);
+
+        listener.onBlockPistonExtend(event);
+        event.setCancelled(true);
+        when(source.getType()).thenReturn(Material.PISTON_HEAD);
+        when(destination.getType()).thenReturn(Material.STONE);
+        runChecks();
+
+        assertEquals(Set.of(source), placed);
     }
 
     @Test

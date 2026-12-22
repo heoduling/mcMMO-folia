@@ -8,7 +8,7 @@
 ## Build & Test
 
 ```bash
-mvn clean install                  # full build (produces target/mcMMO.jar)
+mvn clean install                  # full build (produces target/mcMMOX.Y.Z.jar)
 mvn -DskipTests package            # fast iteration
 mvn test                           # JUnit 5 (Surefire, Mockito javaagent in pom.xml)
 mvn test -DtrimStackTrace=false    # full stack traces on failure
@@ -16,7 +16,10 @@ mvn test -DtrimStackTrace=false    # full stack traces on failure
 
 SQL tests use **Testcontainers** — a running Docker daemon is required for `mvn test` to pass fully. If Docker is unavailable, SQL-related tests will fail but all other tests will still run.
 
-Deploy locally: copy `target/mcMMO.jar` into a Spigot/Paper server's `plugins/` directory and restart.
+Use the project version in `pom.xml` as the single source for the numeric X.Y.Z in `plugin.yml` and `target/mcMMOX.Y.Z.jar`. No suffixes, separators, padded numbers or fix counters.
+Use an explicitly requested version. Otherwise bump once per formal release from the last release, never for development, tests or repacks. Use the highest change level (breaking = major, compatible feature = minor, fix = patch) and reset lower components to zero.
+
+For local deployment, replace the previous mcMMO JAR in `plugins/` with `target/mcMMOX.Y.Z.jar` while the server is stopped.
 
 ---
 

@@ -481,112 +481,121 @@ public class mcMMO extends JavaPlugin {
     @Override
     public void onDisable() {
         setServerShutdown(true);
-        pendingBlockChanges.clear(getUserBlockTracker());
-        chunkListener.stopReconciliation();
-        TrackedEntity.clearTracking();
-        DodgeXpTracker.clearAll();
-        WorldGuardUtils.clearHook();
-        //TODO: Write code to catch unfinished async save tasks, for now we just hope they finish in time, which they should in most cases
-        mcMMO.p.getLogger()
-                .info("Server shutdown has been executed, saving and cleaning up data...");
+        getLogger().info("Server shutdown has been executed, saving and cleaning up data...");
 
-        try {
-            UserManager.saveAll();      // Make sure to save player information if the server shuts down
-            if (pendingExperienceManager != null) {
-                pendingExperienceManager.close();
-            }
-            UserManager.clearAll();
-            if (levelUpCommandManager != null) {
-                levelUpCommandManager.clearAll();
-            }
-            Alchemy.finishAllBrews();   // Finish all partially complete AlchemyBrewTasks to prevent vanilla brewing continuation on restart
-            if (partyConfig.isPartyEnabled()) {
-                getPartyManager().saveParties(); // Save our parties
-            }
+        shutdownStep("pending block changes", () -> pendingBlockChanges.clear(getUserBlockTracker()));
+        shutdownStep("block reconciliation", () -> chunkListener.stopReconciliation());
+        shutdownStep("entity tracking", TrackedEntity::clearTracking);
+        shutdownStep("dodge XP", DodgeXpTracker::clearAll);
+        shutdownStep("WorldGuard hook", WorldGuardUtils::clearHook);
 
-            //TODO: Needed?
-            if (generalConfig.getScoreboardsEnabled()) {
+        shutdownStep("player save", UserManager::saveAll);
+        if (pendingExperienceManager != null) {
+            shutdownStep("pending XP", pendingExperienceManager::close);
+        }
+        shutdownStep("user cleanup", UserManager::clearAll);
+        if (levelUpCommandManager != null) {
+            shutdownStep("level-up commands", levelUpCommandManager::clearAll);
+        }
+        shutdownStep("alchemy", Alchemy::finishAllBrews);
+        shutdownStep("party save", () -> {
+            if (partyConfig != null && partyConfig.isPartyEnabled() && partyManager != null) {
+                partyManager.saveParties();
+            }
+        });
+        shutdownStep("scoreboards", () -> {
+            if (generalConfig != null && generalConfig.getScoreboardsEnabled()) {
                 ScoreboardManager.teardownAll();
             }
-
-            formulaManager.saveFormula();
-            chunkManager.closeAll();
-            if (PersistentDataConfig.getInstance().useBlockTracker()
-                    && generalConfig.getRegionDataMigrationBackupsEnabled()) {
-                long backupTotalNanos = 0L;
-                int backupWorldsWithWork = 0;
-                boolean backupAnnouncementLogged = false;
-
-                for (org.bukkit.World loadedWorld : getServer().getWorlds()) {
-                    if (WorldBlacklist.isWorldBlacklisted(loadedWorld)) {
-                        continue;
-                    }
-
-                    // Announce before the first snapshot is written, not after
-                    if (!backupAnnouncementLogged
-                            && McMMORegionBackupStore.worldNeedsBackup(loadedWorld,
-                                    getLogger())) {
-                        getLogger().info("Legacy region format detected, mcMMO will back up "
-                                + "region data files to prevent data loss, do NOT force a "
-                                + "shutdown until this completes.");
-                        backupAnnouncementLogged = true;
-                    }
-
-                    final long backupStartNanos = System.nanoTime();
-                    final boolean backupApplied = McMMORegionBackupStore.backupWorld(
-                            loadedWorld, getLogger(), getDataFolder().toPath());
-                    final long backupElapsedNanos = System.nanoTime() - backupStartNanos;
-
-                    if (!backupApplied) {
-                        continue;
-                    }
-
-                    backupTotalNanos += backupElapsedNanos;
-                    backupWorldsWithWork++;
-
-                    getLogger().fine("[RegionDataBackups] world '" + loadedWorld.getName()
-                            + "': mcMMO region file(s) backup finished in "
-                            + formatDurationHms(backupElapsedNanos));
-                }
-
-                if (backupWorldsWithWork > 0) {
-                    getLogger().info("[RegionDataBackups] Region data backup completed, "
-                            + "total time spent to complete this operation across "
-                            + backupWorldsWithWork + " world(s): "
-                            + formatDurationHms(backupTotalNanos));
-                }
-            }
-        } catch (Exception e) {
-            getLogger().log(Level.SEVERE, "An error occurred while disabling mcMMO!", e);
+        });
+        if (formulaManager != null) {
+            shutdownStep("XP formula", formulaManager::saveFormula);
         }
-
-        if (generalConfig.getBackupsEnabled()) {
-            // Remove other tasks BEFORE starting the Backup, or we just cancel it straight away.
-            try {
+        if (chunkManager != null && shutdownStep("block markers", chunkManager::closeAll)) {
+            shutdownStep("region migration backup", this::backupRegionsOnShutdown);
+        }
+        shutdownStep("file backup", () -> {
+            if (generalConfig != null && generalConfig.getBackupsEnabled()) {
                 ZipLibrary.mcMMOBackup();
-            } catch (NoClassDefFoundError e) {
-                getLogger().severe("Backup class not found!");
-                getLogger().info(
-                        "Please do not replace the mcMMO jar while the server is running.");
-            } catch (Throwable e) {
-                getLogger().severe(e.toString());
             }
-        }
+        });
 
-        LogUtils.debug(mcMMO.p.getLogger(), "Canceling all tasks...");
         if (papiExpansion != null) {
-            // Shut down expansion resources before global task cancellation.
-            papiExpansion.shutdown();
-            papiExpansion.unregister();
+            shutdownStep("placeholder shutdown", papiExpansion::shutdown);
+            shutdownStep("placeholder unregister", papiExpansion::unregister);
             papiExpansion = null;
         }
-        getFoliaLib().getScheduler().cancelAllTasks(); // This removes our tasks
-        PlantCollapseXpTask.clearPendingVerifications();
-        LogUtils.debug(mcMMO.p.getLogger(), "Unregister all events...");
-        HandlerList.unregisterAll(this); // Cancel event registrations
+        if (foliaLib != null) {
+            shutdownStep("scheduler cancellation", () -> foliaLib.getScheduler().cancelAllTasks());
+        }
+        shutdownStep("plant verification cleanup", PlantCollapseXpTask::clearPendingVerifications);
+        shutdownStep("event unregistration", () -> HandlerList.unregisterAll(this));
+        if (databaseManager != null) {
+            shutdownStep("database close", databaseManager::onDisable);
+        }
+    }
 
-        databaseManager.onDisable();
-        LogUtils.debug(mcMMO.p.getLogger(), "Was disabled."); // How informative!
+    @FunctionalInterface
+    private interface ShutdownAction {
+        void run() throws Exception;
+    }
+
+    private boolean shutdownStep(String name, ShutdownAction action) {
+        try {
+            action.run();
+            return true;
+        } catch (Exception | LinkageError failure) {
+            getLogger().log(Level.SEVERE, "mcMMO shutdown stage failed: " + name, failure);
+            return false;
+        }
+    }
+
+    private void backupRegionsOnShutdown() {
+        if (PersistentDataConfig.getInstance().useBlockTracker()
+                && generalConfig.getRegionDataMigrationBackupsEnabled()) {
+            long backupTotalNanos = 0L;
+            int backupWorldsWithWork = 0;
+            boolean backupAnnouncementLogged = false;
+
+            for (org.bukkit.World loadedWorld : getServer().getWorlds()) {
+                if (WorldBlacklist.isWorldBlacklisted(loadedWorld)) {
+                    continue;
+                }
+
+                // Announce before the first snapshot is written, not after
+                if (!backupAnnouncementLogged
+                        && McMMORegionBackupStore.worldNeedsBackup(loadedWorld,
+                                getLogger())) {
+                    getLogger().info("Legacy region format detected, mcMMO will back up "
+                            + "region data files to prevent data loss, do NOT force a "
+                            + "shutdown until this completes.");
+                    backupAnnouncementLogged = true;
+                }
+
+                final long backupStartNanos = System.nanoTime();
+                final boolean backupApplied = McMMORegionBackupStore.backupWorld(
+                        loadedWorld, getLogger(), getDataFolder().toPath());
+                final long backupElapsedNanos = System.nanoTime() - backupStartNanos;
+
+                if (!backupApplied) {
+                    continue;
+                }
+
+                backupTotalNanos += backupElapsedNanos;
+                backupWorldsWithWork++;
+
+                getLogger().fine("[RegionDataBackups] world '" + loadedWorld.getName()
+                        + "': mcMMO region file(s) backup finished in "
+                        + formatDurationHms(backupElapsedNanos));
+            }
+
+            if (backupWorldsWithWork > 0) {
+                getLogger().info("[RegionDataBackups] Region data backup completed, "
+                        + "total time spent to complete this operation across "
+                        + backupWorldsWithWork + " world(s): "
+                        + formatDurationHms(backupTotalNanos));
+            }
+        }
     }
 
     public static String getMainDirectory() {

@@ -17,6 +17,7 @@ import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockFertilizeEvent;
 import org.bukkit.event.world.StructureGrowEvent;
 import org.bukkit.plugin.RegisteredListener;
+import org.jetbrains.annotations.Nullable;
 
 /** Orders delayed marker updates at coordinates with an outstanding callback. */
 public final class PendingBlockChanges {
@@ -36,7 +37,7 @@ public final class PendingBlockChanges {
     private Ticket add(Position position, long order, BooleanSupplier succeeds, Growth growth) {
         final History history = histories.computeIfAbsent(position, ignored -> new History());
         final Ticket ticket = new Ticket(position, history, order, succeeds, growth);
-        history.pending.add(ticket);
+        history.add(ticket);
         return ticket;
     }
 
@@ -203,6 +204,9 @@ public final class PendingBlockChanges {
         advanceDispatchedGrowths(position.world);
         final History history = histories.get(position);
         if (history != null) {
+            if (history.breaks == null) {
+                history.breaks = new ArrayList<>(1);
+            }
             history.breaks.add(new Break(order, () -> !event.isCancelled()));
             // The regular break listener takes over the actual tracker value immediately.
             history.place = null;
@@ -239,10 +243,19 @@ public final class PendingBlockChanges {
         if (histories.get(ticket.position) != history || history.lastCompleted > order) {
             return false;
         }
-        for (Ticket pending : history.pending) {
-            if (pending.order() > order && pending.succeeds.getAsBoolean()) {
+        if (history.single != null) {
+            if (history.single.supersedes(order)) {
                 return false;
             }
+        } else if (history.pending != null) {
+            for (Ticket pending : history.pending) {
+                if (pending.supersedes(order)) {
+                    return false;
+                }
+            }
+        }
+        if (history.breaks == null) {
+            return true;
         }
         for (Break broken : history.breaks) {
             if (broken.order > order && broken.succeeds.getAsBoolean()) {
@@ -254,15 +267,16 @@ public final class PendingBlockChanges {
 
     public synchronized void finish(Ticket ticket, boolean completed) {
         final History history = ticket.history;
-        if (histories.get(ticket.position) != history || !history.pending.remove(ticket)) {
+        if (histories.get(ticket.position) != history || !history.remove(ticket)) {
             return;
         }
         if (completed) {
             history.lastCompleted = Math.max(history.lastCompleted, ticket.order());
         }
-        if (history.pending.isEmpty()) {
+        if (history.pending == null || history.pending.isEmpty()) {
             histories.remove(ticket.position);
-        } else {
+        } else if (history.breaks != null && !history.breaks.isEmpty()) {
+            // Growth can reorder tickets. Prune in one pass even when many old breaks expire.
             final long oldest = history.pending.stream().mapToLong(Ticket::order).min().orElseThrow();
             history.breaks.removeIf(change -> change.order < oldest);
         }
@@ -315,10 +329,36 @@ public final class PendingBlockChanges {
     }
 
     private static final class History {
-        private final List<Ticket> pending = new ArrayList<>();
-        private final List<Break> breaks = new ArrayList<>();
+        // Only allocate a list for overlapping callbacks. Once promoted, keep it until removal.
+        private @Nullable Ticket single;
+        private @Nullable List<Ticket> pending;
+        private @Nullable List<Break> breaks;
         private long lastCompleted;
         private Placement place;
+
+        private void add(Ticket ticket) {
+            if (pending == null) {
+                if (single == null) {
+                    single = ticket;
+                    return;
+                }
+                pending = new ArrayList<>(2);
+                pending.add(single);
+                single = null;
+            }
+            pending.add(ticket);
+        }
+
+        private boolean remove(Ticket ticket) {
+            if (pending != null) {
+                return pending.remove(ticket);
+            }
+            if (ticket != single) {
+                return false;
+            }
+            single = null;
+            return true;
+        }
     }
 
     private record Break(long order, BooleanSupplier succeeds) {
@@ -350,6 +390,10 @@ public final class PendingBlockChanges {
 
         private long order() {
             return growth == null ? order : growth.order;
+        }
+
+        private boolean supersedes(long previousOrder) {
+            return order() > previousOrder && succeeds.getAsBoolean();
         }
     }
 

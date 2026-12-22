@@ -97,6 +97,48 @@ class PendingBlockChangesTest {
     }
 
     @Test
+    void outOfOrderAndRepeatedFinishesKeepTheRemainingTicketLive() {
+        final var first = changes.watch(block, () -> true);
+        final var second = changes.watch(block, () -> true);
+        final var third = changes.watch(block, () -> false);
+        changes.finish(second, false);
+        changes.finish(second, true);
+        assertTrue(changes.mayApply(first));
+        changes.finish(third, false);
+        assertTrue(changes.mayApply(first));
+
+        final var replacement = changes.watch(block, () -> true);
+        assertFalse(changes.mayApply(first));
+        changes.finish(replacement, true);
+        assertFalse(changes.mayApply(first));
+        changes.finish(first, true);
+        assertFalse(changes.mayApply(first));
+    }
+
+    @Test
+    void pruningOldBreaksRetainsTheBreakAfterTheOldestLiveTicket() {
+        final BlockBreakEvent old = mock(BlockBreakEvent.class);
+        final BlockBreakEvent recent = mock(BlockBreakEvent.class);
+        when(old.getBlock()).thenReturn(block);
+        when(recent.getBlock()).thenReturn(block);
+        final var first = changes.watch(block, () -> true);
+        for (int i = 0; i < 512; i++) {
+            changes.breaking(old);
+        }
+        final var second = changes.watch(block, () -> true);
+        changes.breaking(recent);
+        final var last = changes.watch(block, () -> false);
+        changes.finish(first, false);
+        assertFalse(changes.mayApply(second));
+        when(recent.isCancelled()).thenReturn(true);
+        assertTrue(changes.mayApply(second));
+        changes.finish(second, true);
+        assertTrue(changes.mayApply(last));
+        changes.finish(last, false);
+        assertFalse(changes.mayApply(last));
+    }
+
+    @Test
     void finishedHistoryIsReleasedBeforeTheNextWatch() {
         final var first = changes.watch(block, () -> true);
         changes.finish(first, true);

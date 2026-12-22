@@ -342,7 +342,16 @@ public final class AlchemyPotionBrewer {
     }
 
     public static void scheduleCheck(@NotNull BrewingStand brewingStand) {
-        mcMMO.p.getFoliaLib().getScheduler().runAtLocation(
-                brewingStand.getLocation(), new AlchemyBrewCheckTask(brewingStand));
+        if (mcMMO.isServerShutdownExecuted()) {
+            return;
+        }
+        final AlchemyBrewCheckTask check = new AlchemyBrewCheckTask(brewingStand);
+        final var location = brewingStand.getLocation();
+        // Use the same monitor as setServerShutdown so a late check cannot be submitted after stop.
+        synchronized (mcMMO.class) {
+            if (!mcMMO.isServerShutdownExecuted()) {
+                mcMMO.p.getFoliaLib().getScheduler().runAtLocation(location, check);
+            }
+        }
     }
 }
